@@ -1,0 +1,45 @@
+- name: Create Public Tunnel (with retry)
+  run: |
+    MAX_RETRIES=5
+    RETRY_DELAY=15
+    TUNNEL_URL=""
+
+    for i in $(seq 1 $MAX_RETRIES); do
+      echo "Tentativa $i de criar túnel..."
+      rm -f cloudflared.log
+
+      # Inicia o túnel em background
+      cloudflared tunnel --url http://localhost:8006 > cloudflared.log 2>&1 &
+      CLOUDFLARED_PID=$!
+
+      # Aguarda até 20 segundos para a URL aparecer
+      for j in $(seq 1 20); do
+        sleep 1
+        # Regex mais preciso: exclui api.trycloudflare.com, captura apenas o subdomínio real
+        TUNNEL_URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cloudflared.log | grep -v 'api\.trycloudflare' | head -1)
+        if [ -n "$TUNNEL_URL" ]; then
+          break 2
+        fi
+      done
+
+      # Falhou, encerra processo e aguarda antes de tentar novamente
+      echo "Falha na tentativa $i. Log:"
+      tail -20 cloudflared.log
+      kill $CLOUDFLARED_PID 2>/dev/null || true
+      wait $CLOUDFLARED_PID 2>/dev/null || true
+
+      if [ $i -lt $MAX_RETRIES ]; then
+        echo "Aguardando ${RETRY_DELAY}s antes de tentar novamente..."
+        sleep $RETRY_DELAY
+        RETRY_DELAY=$((RETRY_DELAY * 2))
+      fi
+    done
+
+    if [ -z "$TUNNEL_URL" ]; then
+      echo "ERRO: Falha ao criar túnel após $MAX_RETRIES tentativas."
+      echo "Possível causa: limitação de taxa do Cloudflare (429/1015)."
+      exit 1
+    fi
+
+    echo "✅ Túnel criado: $TUNNEL_URL"
+    echo "TUNNEL_URL=$TUNNEL_URL" >> $GITHUB_ENV
